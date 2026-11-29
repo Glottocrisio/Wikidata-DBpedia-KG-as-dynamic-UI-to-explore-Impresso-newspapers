@@ -1,0 +1,7 @@
+streamlit>=1.40
+pandas>=2.0
+impresso==0.9.20
+httpx>=0.27
+python-dotenv>=1.0
+truststore>=0.10
+openpyxl>=3.1

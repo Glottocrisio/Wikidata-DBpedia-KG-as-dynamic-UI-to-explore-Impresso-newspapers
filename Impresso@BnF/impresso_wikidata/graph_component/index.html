@@ -1,0 +1,117 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Cytoscape.js graph for Streamlit: sends the ids of the selected nodes and edges back to Python -->
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-fcose@2.2.0/cytoscape-fcose.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; font-family: sans-serif; background: transparent; }
+  #cy { width: 100%; border: 1px solid #e0e0e0; border-radius: 6px; background: #fff; }
+  #tools { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 4px; z-index: 10; }
+  #tools button { width: 30px; height: 30px; padding: 0; border: 1px solid #ccc; border-radius: 4px; background: #fff;
+                  font-size: 16px; line-height: 1; cursor: pointer; color: #333; }
+  #tools button:hover { background: #f0f0f0; }
+  #tools button.small { font-size: 11px; }
+  #tools svg { display: block; margin: auto; width: 16px; height: 16px; fill: none; stroke: currentColor;
+               stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div id="tools">
+  <button id="zoom-in" title="Zoom in">+</button>
+  <button id="zoom-out" title="Zoom out">−</button>
+  <button id="fit" class="small" title="Fit the whole graph">Fit</button>
+  <button id="save-png" title="Export the graph as PNG" hidden>
+    <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+  </button>
+  <button id="save-json" title="Download the graph as JSON" hidden>
+    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+  </button>
+</div>
+<div id="cy"></div>
+<script>
+  // Streamlit component protocol (what streamlit-component-lib does)
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, data), "*");
+  }
+
+  if (window.cytoscapeFcose) {
+    try { cytoscape.use(cytoscapeFcose); } catch (e) { /* already registered */ }
+  }
+
+  let cy = null, lastArgs = "", lastSelected = null, applying = false, sendTimer = null, exports = {};
+  const container = document.getElementById("cy");
+  const savePng = document.getElementById("save-png"), saveJson = document.getElementById("save-json");
+
+  function sendSelection() {
+    // Box selection fires one event per element: send once they are done
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => send("streamlit:setComponentValue", {
+      value: {nodes: cy.$("node:selected").map(n => n.id()), edges: cy.$("edge:selected").map(e => e.id())},
+      dataType: "json",
+    }), 80);
+  }
+
+  function applySelection(ids) {
+    // Selection set from Python (null: leave the user's selection alone). Not echoed back to Python.
+    const key = JSON.stringify(ids);
+    if (ids === null || ids === undefined || key === lastSelected) return;
+    lastSelected = key;
+    applying = true;
+    cy.batch(() => {
+      cy.$(":selected").unselect();
+      ids.forEach(id => cy.getElementById(id).select());
+    });
+    applying = false;
+  }
+
+  function zoomBy(factor) {
+    if (!cy) return;
+    cy.zoom({level: cy.zoom() * factor, renderedPosition: {x: container.clientWidth / 2, y: container.clientHeight / 2}});
+  }
+  document.getElementById("zoom-in").onclick = () => zoomBy(1.3);
+  document.getElementById("zoom-out").onclick = () => zoomBy(1 / 1.3);
+  document.getElementById("fit").onclick = () => cy && cy.fit(undefined, 30);
+
+  function save(extension, blob) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `${exports.name}.${extension}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  savePng.onclick = () => save("png", cy.png({output: "blob", full: true, scale: 2, bg: "#ffffff"}));
+  saveJson.onclick = () => save("json", new Blob([exports.json], {type: "application/json"}));
+
+  window.addEventListener("message", event => {
+    if (event.data.type !== "streamlit:render") return;
+    const {selected, ...args} = event.data.args;
+    const key = JSON.stringify(args);
+    // Rebuild only when the graph itself changes, so that zoom, pan and selection survive reruns
+    if (key !== lastArgs) {
+      lastArgs = key;
+      lastSelected = null;
+      container.style.height = args.height + "px";
+      const layout = Object.assign({}, args.layout);
+      if (layout.name === "fcose" && !window.cytoscapeFcose) layout.name = "cose";
+      if (cy) cy.destroy();
+      cy = cytoscape({
+        container: container, elements: args.elements, style: args.stylesheet, layout: layout,
+        selectionType: args.selectionType, boxSelectionEnabled: args.selectionType === "additive",
+        minZoom: 0.05, maxZoom: 8, wheelSensitivity: 0.3,
+      });
+      cy.on("select unselect", () => applying || sendSelection());
+    }
+    applySelection(selected);
+    exports = {name: args.exportName, json: args.exportJson};
+    savePng.hidden = saveJson.hidden = !args.exportName;
+    send("streamlit:setFrameHeight", {height: args.height + 4});
+  });
+
+  send("streamlit:componentReady", {apiVersion: 1});
+</script>
+</body>
+</html>
